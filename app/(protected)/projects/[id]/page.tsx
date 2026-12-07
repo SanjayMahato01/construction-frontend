@@ -84,7 +84,7 @@ export default function ProjectDetailPage() {
       <div className="max-w-md mx-auto mt-24 text-center">
         <AlertTriangle className="h-12 w-12 mx-auto text-amber-500 mb-3" />
         <h2 className="text-xl font-semibold">Project not found</h2>
-        <Button variant="outline" className="mt-4" asChild>
+        <Button variant="outline" className="mt-4" >
           <Link href="/projects">Back to Projects</Link>
         </Button>
       </div>
@@ -266,7 +266,7 @@ export default function ProjectDetailPage() {
 
   return (
     <div className="space-y-6 max-w-[1400px] mx-auto">
-      <Button variant="ghost" size="sm" asChild>
+      <Button variant="ghost" size="sm" >
         <Link href="/projects"><ArrowLeft className="h-4 w-4 mr-2" /> Back to Projects</Link>
       </Button>
 
@@ -384,7 +384,7 @@ export default function ProjectDetailPage() {
                         </Badge>
 
                         <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
+                          <DropdownMenuTrigger >
                             <Button variant="ghost" size="icon" className="h-8 w-8">
                               <MoreVertical className="h-4 w-4" />
                             </Button>
@@ -465,7 +465,7 @@ export default function ProjectDetailPage() {
                             )}
 
                             <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
+                              <DropdownMenuTrigger >
                                 <Button variant="ghost" size="icon" className="h-7 w-7 opacity-60 group-hover:opacity-100">
                                   <MoreVertical className="h-3.5 w-3.5" />
                                 </Button>

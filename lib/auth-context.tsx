@@ -1,63 +1,122 @@
 "use client";
-import { createContext, useContext, useState, useEffect, ReactNode, useCallback } from "react";
-import { User } from "./mock-data";
+
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  type ReactNode,
+} from "react";
+import { useRouter, usePathname } from "next/navigation";
+import {
+  type Role,
+  type AuthUser,
+  isRouteAllowed,
+  getNavItemsForRole,
+  getHomeRoute,
+} from "./permissions";
+import { useAppSelector } from "@/store/hooks";
+import {
+  selectCurrentUser,
+  selectImpersonatedBy,
+  selectIsBootstrapping,
+} from "@/store/slices/authSlice";
+
+export type { Role };
+export type User = AuthUser;
 
 interface AuthContextType {
   user: User | null;
-  hydrated: boolean;
-  login: (user: User, orgId?: string) => void;
-  logout: () => void;
-  selectedOrgId: string | null;
-  setSelectedOrgId: (id: string) => void;
+  loading: boolean;
+  impersonatedBy: string | null;
+  isPureSuperAdmin: boolean;
+  canAccess: (pathname: string) => boolean;
+  navItems: { href: string; label: string }[];
 }
 
 const AuthContext = createContext<AuthContextType>({} as AuthContextType);
 
+/** Best landing route for a role (respects super-admin + impersonation). */
+function resolveFallbackRoute(
+  role: Role | undefined | null,
+  isPureSuperAdmin: boolean
+): string {
+  if (isPureSuperAdmin) return "/organization";
+  if (!role) return "/login";
+
+  const items = getNavItemsForRole(role);
+  if (items.length > 0) return items[0].href; // e.g. /dashboard
+  return getHomeRoute(role);
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [selectedOrgId, setSelectedOrgId] = useState<string | null>(null);
-  const [hydrated, setHydrated] = useState(false);
+  const router = useRouter();
+  const pathname = usePathname();
 
+  const user = useAppSelector(selectCurrentUser) as User | null;
+  const impersonatedBy = useAppSelector(selectImpersonatedBy);
+  const bootstrapping = useAppSelector(selectIsBootstrapping);
+
+  const isPureSuperAdmin =
+    user?.role === "SUPER_ADMIN" && impersonatedBy === null;
+
+  const checkAccess = (path: string) => {
+    if (!user) return false;
+    if (isPureSuperAdmin) {
+      const clean = path.split("?")[0].split("#")[0];
+      return clean === "/organization" || clean.startsWith("/organization/");
+    }
+    return isRouteAllowed(path, user.role);
+  };
+
+  // ─── Single redirect authority ────────────────────────────────────
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem("auth_user");
-      const org = localStorage.getItem("selected_org");
-      if (stored) setUser(JSON.parse(stored));
-      if (org) setSelectedOrgId(org);
-    } catch {
-      // ignore corrupt storage
-    } finally {
-      setHydrated(true);
+    if (bootstrapping) return;
+
+    // 1) Not authenticated → login
+    if (!user) {
+      if (pathname !== "/login") router.replace("/login");
+      return;
     }
-  }, []);
 
-  const login = useCallback((u: User, orgId?: string) => {
-    // Persist FIRST so the destination route can read it immediately
-    localStorage.setItem("auth_user", JSON.stringify(u));
-    if (orgId) {
-      localStorage.setItem("selected_org", orgId);
-      setSelectedOrgId(orgId);
+    // 2) Splash "/" → role home
+    if (pathname === "/") {
+      router.replace(resolveFallbackRoute(user.role, isPureSuperAdmin));
+      return;
     }
-    setUser(u);
-  }, []);
 
-  const logout = useCallback(() => {
-    localStorage.removeItem("auth_user");
-    localStorage.removeItem("selected_org");
-    setUser(null);
-    setSelectedOrgId(null);
-  }, []);
+    // 3) Forbidden route → role home
+    if (!checkAccess(pathname)) {
+      router.replace(resolveFallbackRoute(user.role, isPureSuperAdmin));
+    }
+  }, [bootstrapping, user, isPureSuperAdmin, pathname, router]);
 
-  const selectOrg = useCallback((id: string) => {
-    localStorage.setItem("selected_org", id);
-    setSelectedOrgId(id);
-  }, []);
-
-  return (
-    <AuthContext.Provider value={{ user, hydrated, login, logout, selectedOrgId, setSelectedOrgId: selectOrg }}>
-      {children}
-    </AuthContext.Provider>
+  const canAccess = useMemo(
+    () => checkAccess,
+    [user, isPureSuperAdmin] // eslint-disable-line react-hooks/exhaustive-deps
   );
+
+  const navItems = useMemo(() => {
+    if (!user) return [];
+    if (isPureSuperAdmin) {
+      return [{ href: "/organization", label: "Organizations" }];
+    }
+    return getNavItemsForRole(user.role);
+  }, [user, isPureSuperAdmin]);
+
+  const value = useMemo<AuthContextType>(
+    () => ({
+      user,
+      loading: bootstrapping,
+      impersonatedBy,
+      isPureSuperAdmin,
+      canAccess,
+      navItems,
+    }),
+    [user, bootstrapping, impersonatedBy, isPureSuperAdmin, canAccess, navItems]
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export const useAuth = () => useContext(AuthContext);

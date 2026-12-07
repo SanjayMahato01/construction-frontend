@@ -1,42 +1,60 @@
 "use client";
+
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
-import { organizations } from "@/lib/mock-data";
 import {
   Building2, LayoutDashboard, FolderKanban, KanbanSquare, HardHat,
   Package, ClipboardCheck, Settings, LogOut, ChevronLeft, ChevronRight,
-  Users, ShieldCheck,
-  Bell,
-  FileText,
-  Receipt,
-  Activity,
+  Users, ShieldCheck, Bell, FileText, Receipt, Activity, UserX,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { useState, useEffect } from "react";
+import { useAppSelector } from "@/store/hooks";
+import {
+  selectCurrentUser,
+  selectImpersonatedBy,
+} from "@/store/slices/authSlice";
+import {
+  useLogoutMutation,
+  useStopImpersonateMutation,
+} from "@/store/api/authApi";
+import { isRouteAllowed } from "@/lib/permissions";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { toast } from "sonner";
 
+// ─── Nav definition ──────────────────────────────────────────────────
+const NAV_ITEMS = [
+  { href: "/dashboard",     label: "Dashboard",     icon: LayoutDashboard },
+  { href: "/projects",      label: "Projects",      icon: FolderKanban },
+  { href: "/tasks",         label: "Task Board",    icon: KanbanSquare },
+  { href: "/users",         label: "Team & Users",  icon: Users },
+  { href: "/inventory",     label: "Inventory",     icon: Package },
+  { href: "/approvals",     label: "Approvals",     icon: ClipboardCheck },
+  { href: "/invoices",      label: "Invoices",      icon: FileText },
+  { href: "/expenses",      label: "Expenses",      icon: Receipt },
+  { href: "/activity",      label: "Activity Log",  icon: Activity },
+  { href: "/notifications", label: "Notifications", icon: Bell },
+  // { href: "/settings",      label: "Settings",      icon: Settings },
+] as const;
 
-const navItems = [
-  { href: "/dashboard",     label: "Dashboard",     icon: LayoutDashboard, roles: ["ORG_ADMIN","PROJECT_MANAGER","SITE_ENGINEER","CONTRACTOR","SUPER_ADMIN"] },
-  { href: "/projects",      label: "Projects",      icon: FolderKanban,    roles: ["ORG_ADMIN","PROJECT_MANAGER","SITE_ENGINEER","SUPER_ADMIN"] },
-  { href: "/tasks",         label: "Task Board",    icon: KanbanSquare,    roles: ["ORG_ADMIN","PROJECT_MANAGER","SITE_ENGINEER","CONTRACTOR","SUPER_ADMIN"] },
-  { href: "/users",         label: "Team & Users",  icon: Users,           roles: ["ORG_ADMIN","SUPER_ADMIN"] },
-  { href: "/contractors",   label: "Contractors",   icon: HardHat,         roles: ["ORG_ADMIN","PROJECT_MANAGER","SUPER_ADMIN"] },
-  { href: "/inventory",     label: "Inventory",     icon: Package,         roles: ["ORG_ADMIN","PROJECT_MANAGER","SITE_ENGINEER","SUPER_ADMIN"] },
-  { href: "/approvals",     label: "Approvals",     icon: ClipboardCheck,  roles: ["ORG_ADMIN","PROJECT_MANAGER","SUPER_ADMIN"] },
-  { href: "/invoices",      label: "Invoices",      icon: FileText,        roles: ["ORG_ADMIN","PROJECT_MANAGER","CONTRACTOR","SUPER_ADMIN"] },
-  { href: "/expenses",      label: "Expenses",      icon: Receipt,         roles: ["ORG_ADMIN","PROJECT_MANAGER","SUPER_ADMIN"] },
-  { href: "/activity",      label: "Activity Log",  icon: Activity,        roles: ["ORG_ADMIN","PROJECT_MANAGER","SITE_ENGINEER","CONTRACTOR","SUPER_ADMIN"] },  // ← NEW
-  { href: "/notifications", label: "Notifications", icon: Bell,            roles: ["ORG_ADMIN","PROJECT_MANAGER","SITE_ENGINEER","CONTRACTOR","SUPER_ADMIN"] },
-  { href: "/settings",      label: "Settings",      icon: Settings,        roles: ["ORG_ADMIN","PROJECT_MANAGER","SITE_ENGINEER","CONTRACTOR","SUPER_ADMIN"] },
-];
 export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, logout, selectedOrgId } = useAuth();
+
+  const user = useAppSelector(selectCurrentUser);
+  const impersonatedBy = useAppSelector(selectImpersonatedBy);
+
+  const [logout, { isLoading: loggingOut }] = useLogoutMutation();
+  const [stopImpersonate, { isLoading: stopping }] = useStopImpersonateMutation();
+
   const [collapsed, setCollapsed] = useState(false);
+
+  // 👇 confirmation state
+  const [confirmAction, setConfirmAction] = useState<"logout" | "stopImpersonate" | null>(null);
 
   useEffect(() => {
     const stored = localStorage.getItem("sidebar_collapsed");
@@ -50,10 +68,46 @@ export function Sidebar() {
     });
   };
 
+  // ── Actual actions (run only after confirm) ─────────────────────
+  const performLogout = async () => {
+    try {
+      await logout().unwrap();
+    } catch {
+      /* slice cleared by onQueryStarted */
+    } finally {
+      setConfirmAction(null);
+      router.replace("/login");
+    }
+  };
+
+  const performStopImpersonate = async () => {
+    const toastId = toast.loading("Returning to your admin session…");
+    try {
+      await stopImpersonate().unwrap();
+      toast.success("Impersonation ended", {
+        id: toastId,
+        description: "You are back to your super admin account.",
+      });
+      setConfirmAction(null);
+      router.replace("/organization");
+    } catch (err: any) {
+      toast.error("Failed to exit impersonation", {
+        id: toastId,
+        description: err?.data?.error ?? "Something went wrong.",
+      });
+    }
+  };
+
   if (!user) return null;
 
-  const org = organizations.find((o) => o.id === selectedOrgId);
-  const visibleItems = navItems.filter((item) => item.roles.includes(user.role));
+  const isImpersonating = !!impersonatedBy;
+  const visibleItems = NAV_ITEMS.filter((item) =>
+    isRouteAllowed(item.href, user.role)
+  );
+
+  const isSuperAdmin = user.role === "SUPER_ADMIN";
+  const orgName = isSuperAdmin ? "All Organizations" : user.organizationId;
+  const orgInitial = (user.name?.[0] ?? "B").toUpperCase();
 
   return (
     <TooltipProvider>
@@ -71,22 +125,24 @@ export function Sidebar() {
           {!collapsed && (
             <div className="min-w-0">
               <div className="font-bold leading-tight truncate">BuildFlow</div>
-              <div className="text-[10px] text-muted-foreground truncate">{org?.name ?? "Workspace"}</div>
+              <div className="text-[10px] text-muted-foreground truncate">{orgName}</div>
             </div>
           )}
         </div>
 
         {/* Org badge */}
-        {!collapsed && org && (
+        {!collapsed && (
           <div className="px-3 pt-3">
             <div className="rounded-lg bg-gradient-to-r from-blue-500/10 to-orange-500/10 border px-3 py-2">
               <div className="flex items-center gap-2">
                 <div className="h-7 w-7 rounded-md bg-gradient-to-br from-blue-600 to-orange-500 flex items-center justify-center text-white text-[10px] font-bold">
-                  {org.logo}
+                  {orgInitial}
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-medium truncate">{org.name}</div>
-                  <div className="text-[10px] text-muted-foreground">{org.industry}</div>
+                  <div className="text-xs font-medium truncate">{user.name}</div>
+                  <div className="text-[10px] text-muted-foreground capitalize">
+                    {user.role.replaceAll("_", " ").toLowerCase()}
+                  </div>
                 </div>
               </div>
             </div>
@@ -101,7 +157,8 @@ export function Sidebar() {
             </p>
           )}
           {visibleItems.map((item) => {
-            const active = pathname === item.href || pathname.startsWith(item.href + "/");
+            const active =
+              pathname === item.href || pathname.startsWith(item.href + "/");
             const Icon = item.icon;
 
             const link = (
@@ -124,7 +181,7 @@ export function Sidebar() {
             if (collapsed) {
               return (
                 <Tooltip key={item.href}>
-                  <TooltipTrigger >{link}</TooltipTrigger>
+                  <TooltipTrigger>{link}</TooltipTrigger>
                   <TooltipContent side="right">{item.label}</TooltipContent>
                 </Tooltip>
               );
@@ -135,7 +192,7 @@ export function Sidebar() {
 
         {/* Footer */}
         <div className="border-t p-2 space-y-1">
-          {!collapsed && user.role === "SUPER_ADMIN" && (
+          {!collapsed && isSuperAdmin && (
             <Link
               href="/organization"
               className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-muted-foreground hover:bg-muted"
@@ -144,27 +201,48 @@ export function Sidebar() {
             </Link>
           )}
 
+          {/* 👇 Logout / Exit impersonation — always opens confirm */}
           {collapsed ? (
             <Tooltip>
-              <TooltipTrigger >
+              <TooltipTrigger>
                 <Button
                   variant="ghost"
                   size="icon"
                   className="w-full"
-                  onClick={() => { logout(); router.replace("/login"); }}
+                  onClick={() =>
+                    setConfirmAction(isImpersonating ? "stopImpersonate" : "logout")
+                  }
                 >
-                  <LogOut className="h-[18px] w-[18px]" />
+                  {isImpersonating ? (
+                    <UserX className="h-[18px] w-[18px]" />
+                  ) : (
+                    <LogOut className="h-[18px] w-[18px]" />
+                  )}
                 </Button>
               </TooltipTrigger>
-              <TooltipContent side="right">Logout</TooltipContent>
+              <TooltipContent side="right">
+                {isImpersonating ? "Exit impersonation" : "Logout"}
+              </TooltipContent>
             </Tooltip>
+          ) : isImpersonating ? (
+            <Button
+              variant="ghost"
+              className="w-full justify-start gap-3 text-purple-600 hover:text-purple-600"
+              onClick={() => setConfirmAction("stopImpersonate")}
+              disabled={stopping}
+            >
+              <UserX className="h-[18px] w-[18px]" />
+              {stopping ? "Exiting…" : "Exit impersonation"}
+            </Button>
           ) : (
             <Button
               variant="ghost"
               className="w-full justify-start gap-3 text-muted-foreground"
-              onClick={() => { logout(); router.replace("/login"); }}
+              onClick={() => setConfirmAction("logout")}
+              disabled={loggingOut}
             >
-              <LogOut className="h-[18px] w-[18px]" /> Logout
+              <LogOut className="h-[18px] w-[18px]" />
+              {loggingOut ? "Logging out…" : "Logout"}
             </Button>
           )}
 
@@ -185,6 +263,34 @@ export function Sidebar() {
           </Button>
         </div>
       </aside>
+
+      {/* ── Confirmations (rendered outside aside, still inside TooltipProvider scope is fine) */}
+      <ConfirmDialog
+        open={confirmAction === "logout"}
+        title="Log out?"
+        description="You'll need to sign in again to continue. Any unsaved changes will be lost."
+        confirmLabel="Log out"
+        variant="destructive"
+        loading={loggingOut}
+        onConfirm={performLogout}
+        onClose={() => setConfirmAction(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmAction === "stopImpersonate"}
+        title="Exit impersonation?"
+        description={
+          <>
+            You are currently acting as <strong>{user.name}</strong>. Exit to
+            return to your super admin account.
+          </>
+        }
+        confirmLabel="Exit impersonation"
+        variant="default"
+        loading={stopping}
+        onConfirm={performStopImpersonate}
+        onClose={() => setConfirmAction(null)}
+      />
     </TooltipProvider>
   );
 }

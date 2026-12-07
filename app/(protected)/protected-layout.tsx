@@ -1,32 +1,17 @@
 "use client";
-import { useAuth } from "@/lib/auth-context";
-import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+
+import { usePathname } from "next/navigation";
 import { Sidebar } from "@/components/sidebar";
 import { Navbar } from "@/components/navbar";
 import { Building2 } from "lucide-react";
+import { useAuth } from "@/lib/auth-context";
 
 export function ProtectedLayout({ children }: { children: React.ReactNode }) {
-  const { user, hydrated } = useAuth();
-  const router = useRouter();
-  const [ready, setReady] = useState(false);
+  const pathname = usePathname();
+  const { user, loading, canAccess } = useAuth();
 
-  useEffect(() => {
-    // Source of truth on first load = localStorage (survives cross-route navigation)
-    const stored = typeof window !== "undefined" ? localStorage.getItem("auth_user") : null;
-    if (!stored) {
-      router.replace("/login");
-      return;
-    }
-    setReady(true);
-  }, [router]);
-
-  // If hydrated flag says user was cleared later, bounce
-  useEffect(() => {
-    if (hydrated && !user) router.replace("/login");
-  }, [hydrated, user, router]);
-
-  if (!ready) {
+  // Still resolving /auth/me — the provider will redirect when done
+  if (loading) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-muted/30">
         <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-blue-600 to-orange-500 flex items-center justify-center mb-3 animate-pulse">
@@ -36,6 +21,9 @@ export function ProtectedLayout({ children }: { children: React.ReactNode }) {
       </div>
     );
   }
+
+  // Not authed / forbidden — the provider is navigating; render nothing
+  if (!user || !canAccess(pathname)) return null;
 
   return (
     <div className="flex min-h-screen bg-muted/30">
