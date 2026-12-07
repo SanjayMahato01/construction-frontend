@@ -19,13 +19,21 @@ import {
   Maximize,
   Minimize,
   Menu,
-  Search,
   Settings,
   User,
   UserX,
   Eye,
+  CheckCheck,
+  ListChecks,
+  AlertTriangle,
+  Package,
+  FileText,
+  ClipboardCheck,
+  UserPlus,
+  MessageSquare,
+  HardHat,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Sidebar } from "./sidebar";
 import { useAppSelector } from "@/store/hooks";
 import {
@@ -39,8 +47,46 @@ import {
 import { ROUTE_LABELS, isRouteAllowed } from "@/lib/permissions";
 import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import {
+  useGetNotificationsQuery,
+  useMarkNotificationReadMutation,
+  useMarkAllNotificationsReadMutation,
+  type NotificationItem,
+} from "@/store/api/notificationApi";
+import { useSocketEvent } from "@/lib/socket/useSocketEvent";
+import { SOCKET_EVENTS } from "@/lib/socket/events";
 
-const UNREAD_NOTIFICATIONS = 3;
+const typeIcon: Record<string, any> = {
+  TASK_ASSIGNED: ListChecks,
+  TASK_STATUS_CHANGED: ListChecks,
+  TASK_COMMENT_ADDED: MessageSquare,
+  MILESTONE_DUE_SOON: AlertTriangle,
+  MILESTONE_COMPLETED: CheckCheck,
+  PHASE_COMPLETED: CheckCheck,
+  MATERIAL_REQUEST_SUBMITTED: Package,
+  MATERIAL_REQUEST_APPROVED: CheckCheck,
+  MATERIAL_REQUEST_REJECTED: AlertTriangle,
+  ALLOCATION_CREATED: Package,
+  APPROVAL_REQUIRED: ClipboardCheck,
+  APPROVAL_COMPLETED: ClipboardCheck,
+  INVOICE_SUBMITTED: FileText,
+  INVOICE_APPROVED: CheckCheck,
+  INVOICE_REJECTED: AlertTriangle,
+  EXPENSE_APPROVED: CheckCheck,
+  CONTRACTOR_ASSIGNED: HardHat,
+  PROJECT_MEMBER_ADDED: UserPlus,
+  DOCUMENT_UPLOADED: FileText,
+  MENTION: MessageSquare,
+};
+
+function timeAgo(iso: string) {
+  const m = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}
 
 function getPageTitle(pathname: string): string {
   if (ROUTE_LABELS[pathname]) return ROUTE_LABELS[pathname];
@@ -61,9 +107,57 @@ export function Navbar() {
   const [stopImpersonate, { isLoading: stopping }] = useStopImpersonateMutation();
 
   const [isFullscreen, setIsFullscreen] = useState(false);
-
-  // 👇 New: confirmation modal state
   const [confirmAction, setConfirmAction] = useState<"logout" | "stopImpersonate" | null>(null);
+
+  // ✅ Custom dropdown state
+  const [notifOpen, setNotifOpen] = useState(false);
+  const notifRef = useRef<HTMLDivElement>(null);
+
+  // ✅ Unread count (only need pagination.unread)
+  const { data: unreadData, refetch: refetchUnread } = useGetNotificationsQuery(
+    { tab: "unread", page: 1, limit: 1 },
+    { skip: !user, refetchOnMountOrArgChange: true }
+  );
+
+  // ✅ Latest 5 for the dropdown
+  const { data: latestData, refetch: refetchLatest } = useGetNotificationsQuery(
+    { tab: "all", page: 1, limit: 5 },
+    { skip: !user, refetchOnMountOrArgChange: true }
+  );
+
+  const [markRead] = useMarkNotificationReadMutation();
+  const [markAllRead, { isLoading: markingAllRead }] = useMarkAllNotificationsReadMutation();
+
+  useSocketEvent(SOCKET_EVENTS.NOTIFICATION_NEW, () => {
+    refetchUnread();
+    refetchLatest();
+  });
+
+  useEffect(() => {
+    if (user) {
+      refetchUnread();
+      refetchLatest();
+    }
+  }, [pathname, user, refetchUnread, refetchLatest]);
+
+  // ✅ Click outside → close dropdown
+  useEffect(() => {
+    if (!notifOpen) return;
+    const onClick = (e: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setNotifOpen(false);
+    };
+    document.addEventListener("mousedown", onClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [notifOpen]);
 
   useEffect(() => {
     const handler = () => setIsFullscreen(!!document.fullscreenElement);
@@ -83,7 +177,6 @@ export function Navbar() {
     }
   };
 
-  // ── Actual actions (called only after confirmation) ───────────────
   const performLogout = async () => {
     try {
       await logout().unwrap();
@@ -113,6 +206,33 @@ export function Navbar() {
     }
   };
 
+  const handleMarkRead = async (id: string) => {
+    try {
+      await markRead(id).unwrap();
+      refetchUnread();
+      refetchLatest();
+    } catch {
+      toast.error("Failed to mark as read");
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    try {
+      const res = await markAllRead().unwrap();
+      toast.success(`${res.count} notification${res.count === 1 ? "" : "s"} marked as read`);
+      refetchUnread();
+      refetchLatest();
+    } catch {
+      toast.error("Failed to mark all as read");
+    }
+  };
+
+  const openNotification = (n: NotificationItem) => {
+    if (!n.read) handleMarkRead(n.id);
+    setNotifOpen(false);
+    router.push("/notifications");
+  };
+
   if (!user) return null;
 
   const isImpersonating = !!impersonatedBy;
@@ -123,13 +243,12 @@ export function Navbar() {
 
   const canSettings = isRouteAllowed("/settings", user.role);
   const canNotifications = isRouteAllowed("/notifications", user.role);
-  const canProfile = true;
 
-  const unread = UNREAD_NOTIFICATIONS;
+  const unread = unreadData?.pagination.unread ?? 0;
+  const latest = latestData?.data ?? [];
 
   return (
     <>
-      {/* Impersonation banner */}
       {isImpersonating && (
         <div className="sticky top-0 z-40 bg-gradient-to-r from-purple-600 to-indigo-600 text-white text-sm px-4 py-2 flex items-center justify-between">
           <div className="flex items-center gap-2 min-w-0">
@@ -143,7 +262,7 @@ export function Navbar() {
             size="sm"
             variant="outline"
             className="bg-white/15 border-white/40 text-white hover:bg-white/25 shrink-0"
-            onClick={() => setConfirmAction("stopImpersonate")}   // 👈 confirm first
+            onClick={() => setConfirmAction("stopImpersonate")}
             disabled={stopping}
           >
             <UserX className="h-4 w-4 mr-1.5" />
@@ -153,7 +272,6 @@ export function Navbar() {
       )}
 
       <header className="sticky top-0 z-30 h-16 border-b bg-background/80 backdrop-blur-md flex items-center gap-3 px-4 lg:px-6">
-        {/* Mobile sidebar trigger */}
         <Sheet>
           <SheetTrigger>
             <Button variant="ghost" size="icon" className="lg:hidden">
@@ -172,32 +290,106 @@ export function Navbar() {
           </p>
         </div>
 
-        {/* <div className="hidden md:flex items-center gap-2 rounded-lg border bg-muted/40 px-3 h-9 w-64">
-          <Search className="h-4 w-4 text-muted-foreground" />
-          <input
-            placeholder="Search projects, tasks..."
-            className="bg-transparent outline-none text-sm flex-1 placeholder:text-muted-foreground"
-          />
-        </div> */}
-
         <Button variant="ghost" size="icon" onClick={toggleFullscreen} title="Toggle fullscreen">
           {isFullscreen ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}
         </Button>
 
         {canNotifications && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="relative"
-            onClick={() => router.push("/notifications")}
-          >
-            <Bell className="h-5 w-5" />
-            {unread > 0 && (
-              <span className="absolute top-1.5 right-1.5 h-4 w-4 rounded-full bg-orange-500 text-[10px] font-bold text-white flex items-center justify-center">
-                {unread > 9 ? "9+" : unread}
-              </span>
+          <div className="relative" ref={notifRef}>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="relative"
+              title="Notifications"
+              onClick={() => setNotifOpen((o) => !o)}
+              aria-haspopup="true"
+              aria-expanded={notifOpen}
+            >
+              <Bell className="h-5 w-5" />
+              {unread > 0 && (
+                <span className="absolute top-1.5 right-1.5 h-4 w-4 rounded-full bg-orange-500 text-[10px] font-bold text-white flex items-center justify-center">
+                  {unread > 9 ? "9+" : unread}
+                </span>
+              )}
+            </Button>
+
+            {notifOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full mt-2 w-80 rounded-lg border bg-popover text-popover-foreground shadow-lg z-50 overflow-hidden animate-in fade-in-0 zoom-in-95"
+              >
+                <div className="flex items-center justify-between px-3 py-2 border-b">
+                  <span className="text-sm font-semibold">Notifications</span>
+                  {unread > 0 && (
+                    <button
+                      type="button"
+                      className="text-xs inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-muted disabled:opacity-50"
+                      onClick={handleMarkAllRead}
+                      disabled={markingAllRead}
+                    >
+                      <CheckCheck className="h-3.5 w-3.5" />
+                      Mark all read
+                    </button>
+                  )}
+                </div>
+
+                <div className="max-h-80 overflow-y-auto">
+                  {latest.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center py-8 text-center">
+                      <Bell className="h-7 w-7 text-muted-foreground mb-2" />
+                      <p className="text-xs text-muted-foreground">No notifications</p>
+                    </div>
+                  ) : (
+                    latest.map((n) => {
+                      const Icon = typeIcon[n.type] ?? Bell;
+                      return (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={() => openNotification(n)}
+                          className={`w-full text-left flex items-start gap-2 px-3 py-2.5 border-b last:border-b-0 hover:bg-muted/50 transition-colors ${
+                            !n.read ? "bg-blue-500/5" : ""
+                          }`}
+                        >
+                          <div className="h-7 w-7 rounded-md bg-muted flex items-center justify-center shrink-0 mt-0.5">
+                            <Icon className="h-3.5 w-3.5 text-muted-foreground" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p
+                              className={`text-xs leading-tight truncate ${
+                                !n.read ? "font-semibold" : "font-medium"
+                              }`}
+                            >
+                              {n.title}
+                            </p>
+                            <p className="text-[10px] text-muted-foreground mt-0.5">
+                              {timeAgo(n.createdAt)}
+                            </p>
+                          </div>
+                          {!n.read && (
+                            <span className="h-1.5 w-1.5 rounded-full bg-blue-500 mt-1.5 shrink-0" />
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="border-t p-2">
+                  <button
+                    type="button"
+                    className="w-full text-xs py-1.5 rounded hover:bg-muted"
+                    onClick={() => {
+                      setNotifOpen(false);
+                      router.push("/notifications");
+                    }}
+                  >
+                    View all notifications
+                  </button>
+                </div>
+              </div>
             )}
-          </Button>
+          </div>
         )}
 
         <ThemeToggle />
@@ -215,7 +407,6 @@ export function Navbar() {
         </div>
       </header>
 
-      {/* ── Logout confirmation ─────────────────────────────────── */}
       <ConfirmDialog
         open={confirmAction === "logout"}
         title="Log out?"
@@ -227,7 +418,6 @@ export function Navbar() {
         onClose={() => setConfirmAction(null)}
       />
 
-      {/* ── Exit impersonation confirmation ─────────────────────── */}
       <ConfirmDialog
         open={confirmAction === "stopImpersonate"}
         title="Exit impersonation?"

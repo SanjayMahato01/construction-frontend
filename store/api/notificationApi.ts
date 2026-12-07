@@ -26,7 +26,6 @@ export type NotificationsResponse = {
   };
 };
 
-
 export type NotificationsQueryArgs = {
   tab?: "all" | "unread" | "read";
   page?: number;
@@ -40,24 +39,18 @@ export const notificationApi = baseApi.injectEndpoints({
         url: "/notifications",
         params: { tab, page, limit },
       }),
-      providesTags: ["Notifications"] as any,
     }),
     markNotificationRead: builder.mutation<{ success: true }, string>({
       query: (id) => ({ url: `/notifications/${id}/read`, method: "PATCH" }),
-      invalidatesTags: ["Notifications"] as any,
     }),
     markAllNotificationsRead: builder.mutation<{ success: true; count: number }, void>({
       query: () => ({ url: "/notifications/read-all", method: "PATCH" }),
-      invalidatesTags: ["Notifications"] as any,
     }),
     markAllNotificationsUnread: builder.mutation<{ success: true; count: number }, void>({
       query: () => ({ url: "/notifications/unread-all", method: "PATCH" }),
-      invalidatesTags: ["Notifications"] as any,
     }),
   }),
 });
-
-
 
 export const {
   useGetNotificationsQuery,

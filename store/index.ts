@@ -10,6 +10,7 @@ import { taskApi } from "./api/taskApi";
 import { invoiceApi } from "./api/invoiceApi";
 import { expenseApi } from "./api/expenseApi";
 import { activityApi } from "./api/activityApi";
+import { dashboardApi } from "./api/dashboardApi";
 
 export const makeStore = () => {
   return configureStore({
@@ -24,11 +25,12 @@ export const makeStore = () => {
       [taskApi.reducerPath]: taskApi.reducer,
       [invoiceApi.reducerPath]: invoiceApi.reducer,
       [expenseApi.reducerPath]: expenseApi.reducer,
-      [activityApi.reducerPath]: activityApi.reducer
+      [activityApi.reducerPath]: activityApi.reducer,
+      [dashboardApi.reducerPath]:dashboardApi.reducer
     },
     middleware: (getDefaultMiddleware) =>
       getDefaultMiddleware().concat(authApi.middleware, organizationApi.middleware, userApi.middleware, inventoryApi.middleware, projectApi.middleware,contractorApi.middleware, taskApi.middleware,
-         invoiceApi.middleware, expenseApi.middleware,activityApi.middleware),
+         invoiceApi.middleware, expenseApi.middleware,activityApi.middleware, dashboardApi.middleware),
   });
 };
 
