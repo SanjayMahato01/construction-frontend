@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,12 +19,12 @@ import {
   useListInventoryQuery,
   useListMaterialRequestsQuery,
   useReviewMaterialRequestMutation,
-  inventoryApi,
 } from "@/store/api/inventoryApi";
-import { useAppDispatch, useAppSelector } from "@/store/hooks";
+import { useAppSelector } from "@/store/hooks";
 import { selectCurrentUser } from "@/store/slices/authSlice";
 import { useSocketEvent } from "@/lib/socket/useSocketEvent";
 import { SOCKET_EVENTS } from "@/lib/socket/events";
+import { useSocket } from "@/lib/socket/SocketProvider";
 import { MaterialRequestModal } from "./MaterialRequestModal";
 import { InventoryItemModal } from "./InventoryItemModal";
 
@@ -38,7 +38,7 @@ const PAGE_SIZE = 12;
 
 export default function InventoryPage() {
   const user = useAppSelector(selectCurrentUser);
-  const dispatch = useAppDispatch();
+  const socketCtx = useSocket();
 
   // ── Stock tab state ────────────────────────────────────────
   const [invSearch, setInvSearch] = useState("");
@@ -47,26 +47,41 @@ export default function InventoryPage() {
     data: inventoryRes,
     isLoading: invLoading,
     isFetching: invFetching,
-  } = useListInventoryQuery({
-    search: invSearch || undefined,
-    page: invPage,
-    limit: PAGE_SIZE,
-  });
+    refetch: refetchInventory,
+  } = useListInventoryQuery(
+    { search: invSearch || undefined, page: invPage, limit: PAGE_SIZE },
+    { refetchOnMountOrArgChange: true, refetchOnFocus: true, refetchOnReconnect: true },
+  );
 
   // ── Requests tab state ─────────────────────────────────────
-  const [reqStatusFilter, setReqStatusFilter] = useState<string>("all");
+  // Default to "pending" so the list matches the badge out of the box.
+  const [reqStatusFilter, setReqStatusFilter] = useState<string>("pending");
   const [reqSearch, setReqSearch] = useState("");
   const [reqPage, setReqPage] = useState(1);
   const {
     data: reqRes,
     isLoading: reqLoading,
     isFetching: reqFetching,
-  } = useListMaterialRequestsQuery({
-    status: reqStatusFilter === "all" ? undefined : (reqStatusFilter as any),
-    search: reqSearch || undefined,
-    page: reqPage,
-    limit: PAGE_SIZE,
-  });
+    refetch: refetchRequests,
+  } = useListMaterialRequestsQuery(
+    {
+      status: reqStatusFilter === "all" ? undefined : (reqStatusFilter as any),
+      search: reqSearch || undefined,
+      page: reqPage,
+      limit: PAGE_SIZE,
+    },
+    { refetchOnMountOrArgChange: true, refetchOnFocus: true, refetchOnReconnect: true },
+  );
+
+  // ── TRUE pending count (independent of the visible list) ───
+  const {
+    data: pendingRes,
+    refetch: refetchPendingCount,
+  } = useListMaterialRequestsQuery(
+    { status: "pending", page: 1, limit: 1 },
+    { refetchOnMountOrArgChange: true, refetchOnFocus: true, refetchOnReconnect: true },
+  );
+  const pendingCount = pendingRes?.pagination.total ?? 0;
 
   const [reviewRequest, { isLoading: reviewing }] = useReviewMaterialRequestMutation();
 
@@ -82,40 +97,71 @@ export default function InventoryPage() {
   const requests = reqRes?.data ?? [];
   const invPagination = inventoryRes?.pagination;
   const reqPagination = reqRes?.pagination;
-  const pendingCount = requests.filter((r) => r.status === "pending").length;
 
   const canReview =
     user?.role === "SUPER_ADMIN" ||
     user?.role === "ORG_ADMIN" ||
     user?.role === "PROJECT_MANAGER";
 
-  // ── Socket: real-time updates across tabs ──────────────────────────
+  // ── Debounced hard-refetch (no cache trust) ────────────────
+  const invTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reqTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const hardRefetchInventory = useCallback(() => {
+    if (invTimer.current) clearTimeout(invTimer.current);
+    invTimer.current = setTimeout(() => { void refetchInventory(); }, 300);
+  }, [refetchInventory]);
+
+  const hardRefetchRequests = useCallback(() => {
+    if (reqTimer.current) clearTimeout(reqTimer.current);
+    reqTimer.current = setTimeout(() => {
+      void refetchRequests();
+      void refetchPendingCount();
+    }, 300);
+  }, [refetchRequests, refetchPendingCount]);
+
+  useEffect(() => () => {
+    if (invTimer.current) clearTimeout(invTimer.current);
+    if (reqTimer.current) clearTimeout(reqTimer.current);
+  }, []);
+
+  // ── Reconnect gap recovery ─────────────────────────────────
+  // Fix for: Property 'on' does not exist on type 'SocketContextValue'.
+  // useSocket() returns a context value, not the raw socket. We reach the
+  // underlying socket defensively and no-op if it isn't present.
+  useEffect(() => {
+    const rawSocket = (socketCtx as any)?.socket ?? (socketCtx as any);
+    if (!rawSocket || typeof rawSocket.on !== "function") return;
+
+    const onConnect = () => {
+      void refetchInventory();
+      void refetchRequests();
+      void refetchPendingCount();
+    };
+    rawSocket.on("connect", onConnect);
+    return () => { rawSocket.off?.("connect", onConnect); };
+  }, [socketCtx, refetchInventory, refetchRequests, refetchPendingCount]);
+
+  // ── Socket events (refetch, not invalidate) ────────────────
   useSocketEvent(SOCKET_EVENTS.MATERIAL_REQUEST_CREATED, (payload: any) => {
-    toast.info(`New material request: ${payload.itemName}`);
-    dispatch(
-      inventoryApi.util.invalidateTags([{ type: "MaterialRequest", id: "LIST" }])
-    );
+    if (payload?.requestedBy !== user?.id) {
+      toast.info(`New material request: ${payload.itemName}`);
+    }
+    hardRefetchRequests();
   });
 
   useSocketEvent(SOCKET_EVENTS.MATERIAL_REQUEST_UPDATED, (payload: any) => {
-    toast.success(`Request ${payload.status}`);
-    dispatch(
-      inventoryApi.util.invalidateTags([
-        { type: "MaterialRequest", id: "LIST" },
-        { type: "Inventory", id: "LIST" },
-      ])
-    );
+    if (payload?.reviewedBy !== user?.id) {
+      toast.success(`Request ${payload.status}`);
+    }
+    hardRefetchRequests();
+    hardRefetchInventory();
   });
 
-  useSocketEvent(SOCKET_EVENTS.INVENTORY_CREATED, () => {
-    dispatch(inventoryApi.util.invalidateTags([{ type: "Inventory", id: "LIST" }]));
-  });
+  useSocketEvent(SOCKET_EVENTS.INVENTORY_CREATED, () => hardRefetchInventory());
+  useSocketEvent(SOCKET_EVENTS.INVENTORY_UPDATED, () => hardRefetchInventory());
 
-  useSocketEvent(SOCKET_EVENTS.INVENTORY_UPDATED, () => {
-    dispatch(inventoryApi.util.invalidateTags([{ type: "Inventory", id: "LIST" }]));
-  });
-
-  // ── Actions ────────────────────────────────────────────────────────
+  // ── Actions ────────────────────────────────────────────────
   const handleReview = async (id: string, action: "approve" | "reject") => {
     const toastId = toast.loading(
       `${action === "approve" ? "Approving" : "Rejecting"}…`
@@ -125,6 +171,9 @@ export default function InventoryPage() {
       toast.success(`Request ${action === "approve" ? "approved" : "rejected"}`, {
         id: toastId,
       });
+      void refetchRequests();
+      void refetchPendingCount();
+      void refetchInventory();
     } catch (err: any) {
       const code = err?.data?.error ?? "UNKNOWN";
       const messages: Record<string, string> = {
@@ -137,6 +186,8 @@ export default function InventoryPage() {
         id: toastId,
         description: code !== "UNKNOWN" ? code : undefined,
       });
+      void refetchRequests();
+      void refetchPendingCount();
     }
   };
 
@@ -173,6 +224,9 @@ export default function InventoryPage() {
         </TabsList>
 
         {/* ── Stock ──────────────────────────────────────────── */}
+        {/* Fix: removed `forceMount` (not in TabsPanelProps).
+            Both queries are still subscribed because they're called
+            unconditionally in the component body above. */}
         <TabsContent value="stock" className="mt-4 space-y-4">
           <div className="relative max-w-sm">
             <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
@@ -243,11 +297,7 @@ export default function InventoryPage() {
                           </span>
                         </div>
                         <Progress
-                          value={
-                            item.total > 0
-                              ? (item.available / item.total) * 100
-                              : 0
-                          }
+                          value={item.total > 0 ? (item.available / item.total) * 100 : 0}
                           className="h-1.5 [&>div]:bg-green-500"
                         />
                       </div>
@@ -310,7 +360,7 @@ export default function InventoryPage() {
                   <Select
                     value={reqStatusFilter}
                     onValueChange={(v) => {
-                      setReqStatusFilter( v as any);
+                      setReqStatusFilter(v as any);
                       setReqPage(1);
                     }}
                   >
@@ -407,6 +457,11 @@ export default function InventoryPage() {
       <MaterialRequestModal
         open={requestOpen}
         onClose={() => setRequestOpen(false)}
+        onCreated={() => {
+          void refetchRequests();
+          void refetchPendingCount();
+          void refetchInventory();
+        }}
       />
 
       <InventoryItemModal
@@ -414,6 +469,7 @@ export default function InventoryPage() {
         mode={itemModal.mode}
         initial={itemModal.initial}
         onClose={() => setItemModal({ open: false, mode: "create" })}
+        onSaved={() => { void refetchInventory(); }}
       />
     </div>
   );

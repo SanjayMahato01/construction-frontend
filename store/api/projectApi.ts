@@ -2,6 +2,7 @@ import { createApi } from "@reduxjs/toolkit/query/react";
 import { baseQuery } from "./baseApi";
 
 export type ProjectStatus = "active" | "on_hold" | "completed";
+export type AgreementStatus = "pending" | "approved" | "rejected";
 
 export interface ProjectManager {
   id: string;
@@ -90,10 +91,80 @@ export interface UpdateProjectRequest extends Partial<CreateProjectRequest> {
   projectId: string;
 }
 
+export interface ProjectMemberRow {
+  id: string;
+  userId: string;
+  name: string;
+  email: string;
+  role: string;
+  status: string;
+  projectRole: string;
+  createdAt: string;
+}
+
+export interface ContractorAssignmentRow {
+  id: string;
+  contractorId: string;
+  contractorName: string;
+  contractorCompany: string | null;
+  contractorStatus: string;
+  projectId: string;
+  taskIds: string[];
+  agreedCost: number | null;
+  progress: number;
+  agreementStatus: AgreementStatus;
+  agreementComments: string | null;
+  agreementReviewedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MyAgreementRow {
+  id: string;
+  projectId: string;
+  projectName: string;
+  projectLocation: string | null;
+  projectStatus: string;
+  agreedCost: number | null;
+  progress: number;
+  taskIds: string[];
+  agreementStatus: AgreementStatus;
+  agreementComments: string | null;
+  agreementReviewedAt: string | null;
+  createdAt: string;
+}
+
+export interface CreateAssignmentRequest {
+  projectId: string;
+  contractorId: string;
+  agreedCost?: number;
+  progress?: number;
+  taskIds?: string[];
+}
+
+export interface UpdateAssignmentRequest {
+  assignmentId: string;
+  projectId: string;
+  agreedCost?: number | null;
+  progress?: number;
+  taskIds?: string[];
+}
+
+export interface AddMemberRequest {
+  projectId: string;
+  userId: string;
+  projectRole: string;
+}
+
+export interface RemoveMemberRequest {
+  projectId: string;
+  memberId: string;
+}
+
 export const projectApi = createApi({
   reducerPath: "projectApi",
   baseQuery,
-  tagTypes: ["Project", "Phase", "Milestone"],
+  tagTypes: ["Project", "Phase", "Milestone", "MyAgreements"],
   endpoints: (builder) => ({
     // ── Projects ──────────────────────────────────────────────────
     listProjects: builder.query<ListProjectsResponse, ListProjectsParams | void>({
@@ -179,7 +250,13 @@ export const projectApi = createApi({
 
     updatePhase: builder.mutation<
       { phase: Phase },
-      { phaseId: string; name?: string; sequence?: number; status?: string; projectId: string }
+      {
+        phaseId: string;
+        name?: string;
+        sequence?: number;
+        status?: string;
+        projectId: string;
+      }
     >({
       query: ({ phaseId, projectId: _pid, ...body }) => ({
         url: `/projects/phases/${phaseId}`,
@@ -270,6 +347,130 @@ export const projectApi = createApi({
         { type: "Project", id: projectId },
       ],
     }),
+
+    // ── Project members ─────────────────────────────────────────
+    listProjectMembers: builder.query<{ data: ProjectMemberRow[] }, string>({
+      query: (projectId) => ({ url: `/projects/${projectId}/members` }),
+      providesTags: (_r, _e, projectId) => [
+        { type: "Project", id: `${projectId}-members` },
+      ],
+    }),
+
+    addProjectMember: builder.mutation<
+      { member: ProjectMemberRow },
+      AddMemberRequest
+    >({
+      query: ({ projectId, ...body }) => ({
+        url: `/projects/${projectId}/members`,
+        method: "POST",
+        body,
+      }),
+      invalidatesTags: (_r, _e, { projectId }) => [
+        { type: "Project", id: `${projectId}-members` },
+        { type: "Project", id: projectId },
+      ],
+    }),
+
+    removeProjectMember: builder.mutation<
+      { success: boolean },
+      RemoveMemberRequest
+    >({
+      query: ({ projectId, memberId }) => ({
+        url: `/projects/${projectId}/members/${memberId}`,
+        method: "DELETE",
+      }),
+      invalidatesTags: (_r, _e, { projectId }) => [
+        { type: "Project", id: `${projectId}-members` },
+        { type: "Project", id: projectId },
+      ],
+    }),
+
+    // ── Contractor assignments (admin) ──────────────────────────
+    listProjectAssignments: builder.query<
+      { data: ContractorAssignmentRow[] },
+      string
+    >({
+      query: (projectId) => ({ url: `/projects/${projectId}/assignments` }),
+      providesTags: (_r, _e, projectId) => [
+        { type: "Project", id: `${projectId}-assignments` },
+      ],
+    }),
+
+    createProjectAssignment: builder.mutation<
+      { assignment: ContractorAssignmentRow },
+      CreateAssignmentRequest
+    >({
+      query: ({ projectId, ...body }) => ({
+        url: `/projects/${projectId}/assignments`,
+        method: "POST",
+        body,
+      }),
+      invalidatesTags: (_r, _e, { projectId }) => [
+        { type: "Project", id: `${projectId}-assignments` },
+        { type: "Project", id: projectId },
+      ],
+    }),
+
+    updateProjectAssignment: builder.mutation<
+      { assignment: ContractorAssignmentRow },
+      UpdateAssignmentRequest
+    >({
+      query: ({ assignmentId, projectId: _pid, ...body }) => ({
+        url: `/projects/assignments/${assignmentId}`,
+        method: "PATCH",
+        body,
+      }),
+      invalidatesTags: (_r, _e, { projectId }) => [
+        { type: "Project", id: `${projectId}-assignments` },
+        { type: "Project", id: projectId },
+      ],
+    }),
+
+    deleteProjectAssignment: builder.mutation<
+      { success: boolean },
+      { assignmentId: string; projectId: string }
+    >({
+      query: ({ assignmentId }) => ({
+        url: `/projects/assignments/${assignmentId}`,
+        method: "DELETE",
+      }),
+      invalidatesTags: (_r, _e, { projectId }) => [
+        { type: "Project", id: `${projectId}-assignments` },
+        { type: "Project", id: projectId },
+      ],
+    }),
+
+    // ── Contractor agreements (contractor side) ─────────────────
+    listMyAgreements: builder.query<{ data: MyAgreementRow[] }, void>({
+      query: () => ({ url: "/projects/my-agreements" }),
+      providesTags: [{ type: "MyAgreements", id: "LIST" }],
+    }),
+
+    acceptAgreement: builder.mutation<{ approval: any }, string>({
+      query: (assignmentId) => ({
+        url: `/projects/agreements/${assignmentId}/accept`,
+        method: "POST",
+      }),
+      invalidatesTags: [
+        { type: "MyAgreements", id: "LIST" },
+        { type: "Project", id: "LIST" },
+      ],
+    }),
+
+    rejectAgreement: builder.mutation<
+      { approval: any },
+      { assignmentId: string; reason?: string }
+    >({
+      query: ({ assignmentId, reason }) => ({
+        url: `/projects/agreements/${assignmentId}/reject`,
+        method: "POST",
+        body: { reason },
+      }),
+      invalidatesTags: [
+        { type: "MyAgreements", id: "LIST" },
+        { type: "Project", id: "LIST" },
+      ],
+    }),
   }),
 });
 
@@ -287,4 +488,14 @@ export const {
   useCreateMilestoneMutation,
   useUpdateMilestoneMutation,
   useDeleteMilestoneMutation,
+  useListProjectMembersQuery,
+  useAddProjectMemberMutation,
+  useRemoveProjectMemberMutation,
+  useListProjectAssignmentsQuery,
+  useCreateProjectAssignmentMutation,
+  useUpdateProjectAssignmentMutation,
+  useDeleteProjectAssignmentMutation,
+  useListMyAgreementsQuery,
+  useAcceptAgreementMutation,
+  useRejectAgreementMutation,
 } = projectApi;

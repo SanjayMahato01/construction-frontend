@@ -27,9 +27,11 @@ interface Props {
     total: number;
   } | null;
   onClose: () => void;
+  /** Called after a successful create/update so the parent can refetch. */
+  onSaved?: () => void;
 }
 
-export function InventoryItemModal({ open, mode, initial, onClose }: Props) {
+export function InventoryItemModal({ open, mode, initial, onClose, onSaved }: Props) {
   const [createItem, { isLoading: creating }] = useCreateInventoryItemMutation();
   const [updateItem, { isLoading: updating }] = useUpdateInventoryItemMutation();
   const isLoading = creating || updating;
@@ -39,6 +41,7 @@ export function InventoryItemModal({ open, mode, initial, onClose }: Props) {
   const [totalQuantity, setTotalQuantity] = useState<number | "">("");
   const [error, setError] = useState<string | null>(null);
 
+  // Reset form whenever the dialog opens (or the initial values change).
   useEffect(() => {
     if (open) {
       setName(initial?.name ?? "");
@@ -47,6 +50,16 @@ export function InventoryItemModal({ open, mode, initial, onClose }: Props) {
       setError(null);
     }
   }, [open, initial]);
+
+  // Also clear on close so stale values don't flash on next open.
+  useEffect(() => {
+    if (!open) {
+      setName("");
+      setUnit("");
+      setTotalQuantity("");
+      setError(null);
+    }
+  }, [open]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -78,6 +91,10 @@ export function InventoryItemModal({ open, mode, initial, onClose }: Props) {
         }).unwrap();
         toast.success("Item updated", { id: toastId });
       }
+
+      // Notify parent BEFORE closing so the refetch fires deterministically,
+      // even if the socket is disconnected.
+      onSaved?.();
       onClose();
     } catch (err: any) {
       const msg = err?.data?.error ?? "Something went wrong.";
@@ -132,7 +149,7 @@ export function InventoryItemModal({ open, mode, initial, onClose }: Props) {
                   )
                 }
                 placeholder="e.g. 8000"
-                disabled={mode === "edit"}   // stock changes only via approvals
+                disabled={mode === "edit"} // stock changes only via approvals
               />
               {mode === "edit" && (
                 <p className="text-xs text-muted-foreground">

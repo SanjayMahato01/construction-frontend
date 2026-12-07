@@ -20,14 +20,14 @@ export const ROLE_ROUTES: Record<Role, string[]> = {
   SUPER_ADMIN: ["*"],
   ORG_ADMIN: [
     "/dashboard", "/projects", "/tasks", "/users", "/inventory",
-    "/approvals", "/invoices", "/expenses", "/activity", "/notifications",
+    "/approvals", "/invoices", "/expenses", "/activity", "/notifications","/contractors"
   ],
   PROJECT_MANAGER: [
     "/dashboard", "/projects", "/tasks", "/users", "/inventory",
-    "/approvals", "/invoices", "/expenses", "/activity", "/notifications",
+    "/approvals", "/invoices", "/expenses", "/activity", "/notifications","/contractors"
   ],
   SITE_ENGINEER: ["/dashboard", "/projects", "/tasks", "/inventory", "/invoices"],
-  CONTRACTOR: ["/dashboard", "/projects", "/tasks", "/inventory", "/invoices"],
+  CONTRACTOR: ["/dashboard", "/projects", "/tasks", "/inventory", "/invoices","/contractors"],
 };
 
 export const ROUTE_LABELS: Record<string, string> = {
